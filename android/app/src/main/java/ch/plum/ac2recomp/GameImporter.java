@@ -24,10 +24,11 @@ import java.util.zip.ZipInputStream;
 
 final class GameImporter {
 
+    static final String MARKER = ".import-ok";
+
+    // Kept for MainActivity.refreshLauncher(); the importer itself no longer enforces it.
     static final String EXE_SHA256 =
             "a4ba454b0e2a9190a42db631574b694cc0dbdcec750106c1b0364b70a6e4d17e";
-
-    static final String MARKER = ".import-ok";
 
     private static final String EXE_NAME = "AssassinsCreedIIGame.exe";
     private static final long RESERVED_BYTES = 200L << 20;
@@ -83,9 +84,6 @@ final class GameImporter {
         return a + b;
     }
 
-    /**
-     * Checks whether a relative game path is required.
-     */
     static boolean wanted(String rel) {
         if (rel == null || rel.isEmpty()) return false;
 
@@ -127,22 +125,16 @@ final class GameImporter {
     static String sha256(File f) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-
             byte[] b = new byte[1 << 16];
             int n;
-
             while ((n = in.read(b)) != -1) {
                 if (n > 0) md.update(b, 0, n);
             }
-
             StringBuilder sb = new StringBuilder();
-
             for (byte x : md.digest()) {
                 sb.append(String.format(Locale.ROOT, "%02x", x & 0xff));
             }
-
             return sb.toString();
-
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IOException(e);
         }
@@ -169,9 +161,6 @@ final class GameImporter {
         new File(dest, MARKER).delete();
     }
 
-    /**
-     * Ensures output paths cannot escape the game directory.
-     */
     private File outputFile(String rel) throws IOException {
         if (!wanted(rel)) {
             throw new IOException("Invalid game path: " + rel);
@@ -302,7 +291,6 @@ final class GameImporter {
                 }
             }
 
-            // Validate the executable before copying the large archives.
             files.sort((a, b) ->
                     Boolean.compare(
                             !isExe(a.rel),
@@ -315,7 +303,6 @@ final class GameImporter {
             for (Doc d : files) {
                 File f = outputFile(d.rel);
 
-                // Always copy the EXE so the selected source is verified.
                 if (!isExe(d.rel)
                         && f.isFile()
                         && d.size >= 0
@@ -398,11 +385,6 @@ final class GameImporter {
                 }
 
                 n++;
-
-                if (isExe(d.rel)) {
-                    Result bad = checkExe();
-                    if (bad != null) return bad;
-                }
             }
 
             return finish(n);
@@ -456,7 +438,6 @@ final class GameImporter {
 
     Result importZip(Uri zip, long zipSize) {
         int n = 0;
-        boolean sawExe = false;
 
         try {
             begin(zipSize > 0 ? zipSize : 0);
@@ -499,7 +480,6 @@ final class GameImporter {
 
                         File out = outputFile(rel);
 
-                        // Always validate the executable from the ZIP.
                         boolean executable = isExe(rel);
 
                         if (!executable
@@ -532,21 +512,13 @@ final class GameImporter {
                         copyZip(zin, out, rel, counted, entrySize);
 
                         n++;
-
-                        if (executable) {
-                            sawExe = true;
-
-                            Result bad = checkExe();
-                            if (bad != null) return bad;
-                        }
                     }
                 }
             }
 
             done = Math.max(done, counted.count);
 
-            if (!sawExe
-                    && !new File(dest, EXE_NAME).isFile()) {
+            if (!new File(dest, EXE_NAME).isFile()) {
                 return new Result(
                         false,
                         S.t(R.string.imp_no_exe_zip),
@@ -576,9 +548,6 @@ final class GameImporter {
         }
     }
 
-    /**
-     * Removes unnecessary leading folders from ZIP entries.
-     */
     private static String strip(String name) {
         if (name == null || name.isEmpty()) return null;
 
@@ -723,8 +692,6 @@ final class GameImporter {
 
                 extracted = addSafe(extracted, k);
 
-                // Check storage periodically, including ZIP entries
-                // whose uncompressed size is unknown.
                 if (extracted - lastSpaceCheck >= (8L << 20)) {
                     if (freeBytes(dest) < RESERVED_BYTES) {
                         throw new IOException("Not enough free storage");
@@ -793,42 +760,8 @@ final class GameImporter {
     }
 
     // ------------------------------------------------------------
-    // VALIDATION AND FINISH
+    // FINISH - NO SHA-256 VERIFICATION
     // ------------------------------------------------------------
-
-    private Result checkExe() throws IOException {
-        File exe = new File(dest, EXE_NAME);
-
-        if (!exe.isFile()) {
-            return new Result(
-                    false,
-                    S.t(R.string.imp_incomplete),
-                    0,
-                    done
-            );
-        }
-
-        String hash = sha256(exe);
-
-        if (!EXE_SHA256.equalsIgnoreCase(hash)) {
-            exe.delete();
-
-            new File(dest, MARKER).delete();
-
-            return new Result(
-                    false,
-                    S.f(
-                            R.string.imp_wrong_exe,
-                            EXE_SHA256.substring(0, 12),
-                            hash.substring(0, 12)
-                    ),
-                    0,
-                    done
-            );
-        }
-
-        return null;
-    }
 
     private Result finish(int n) throws IOException {
         if (cancelled) {
@@ -849,16 +782,11 @@ final class GameImporter {
             );
         }
 
-        Result bad = checkExe();
-
-        if (bad != null) return bad;
-
         File marker = new File(dest, MARKER);
 
         try (FileOutputStream o = new FileOutputStream(marker)) {
             String data =
-                    "sha256=" + EXE_SHA256 + "\n"
-                    + "files=" + n + "\n"
+                    "files=" + n + "\n"
                     + "bytes=" + done + "\n";
 
             o.write(data.getBytes("UTF-8"));
